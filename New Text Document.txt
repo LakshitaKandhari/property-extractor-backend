@@ -1,0 +1,68 @@
+from fastapi import FastAPI, UploadFile, Form
+import pytesseract, pdfplumber, requests, re, sqlite3
+from bs4 import BeautifulSoup
+from PIL import Image
+import io
+
+app = FastAPI()
+
+# --- Database setup ---
+conn = sqlite3.connect("data.db", check_same_thread=False)
+cur = conn.cursor()
+cur.execute("""CREATE TABLE IF NOT EXISTS property_info(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    property_holder TEXT,
+    advocate TEXT,
+    date_published TEXT,
+    publisher TEXT,
+    case_details TEXT
+)""")
+conn.commit()
+
+
+def extract_entities(text: str):
+    """Simple regex-based extractor"""
+    date_match = re.search(r'(\d{1,2}\s\w+\s\d{4})', text)
+    adv_match = re.search(r'Adv(ocate)?\.?\s([A-Z][a-z]+\s[A-Z][a-z]+)', text)
+    name_match = re.search(r'(Mr\.|Mrs\.|Ms\.|Shri|Smt\.)\s([A-Z][a-z]+\s[A-Z][a-z]+)', text)
+
+    return {
+        "property_holder": name_match[2] if name_match else None,
+        "advocate": adv_match[2] if adv_match else None,
+        "date_published": date_match[1] if date_match else None,
+    }
+
+
+@app.post("/extract")
+async def extract(
+    text_input: str = Form(None),
+    file: UploadFile = None,
+    url: str = Form(None)
+):
+    raw_text = ""
+
+    if text_input:
+        raw_text = text_input
+    elif url:
+        html = requests.get(url).text
+        soup = BeautifulSoup(html, "html.parser")
+        raw_text = soup.get_text(separator=" ")
+    elif file:
+        if file.filename.endswith(".pdf"):
+            with pdfplumber.open(io.BytesIO(await file.read())) as pdf:
+                raw_text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+        else:
+            image = Image.open(io.BytesIO(await file.read()))
+            raw_text = pytesseract.image_to_string(image)
+
+    extracted = extract_entities(raw_text)
+    extracted["publisher"] = None
+    extracted["case_details"] = raw_text[:200]  # first 200 chars as summary
+
+    cur.execute("""INSERT INTO property_info(property_holder, advocate, date_published, publisher, case_details)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (extracted["property_holder"], extracted["advocate"], extracted["date_published"],
+                 extracted["publisher"], extracted["case_details"]))
+    conn.commit()
+
+    return {"extracted_info": extracted}

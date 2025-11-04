@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pytesseract
+pdfplumber
+pillow
+python-magic-bin
+dateparser
+jinja2
+python-multipart
